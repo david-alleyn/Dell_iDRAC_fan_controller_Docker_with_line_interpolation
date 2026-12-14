@@ -83,8 +83,10 @@ The cache can stop matching the hardware (e.g. after an iDRAC firmware update or
 hardware change while the container is running):
 
 - If `temperatures_are_valid` fails on **3 reads in a row** while the cache is in
-  use, delete the cache, rebuild it (or run without it if rebuilding fails), and
-  log this.
+  use, rebuild it and log this. If the rebuild fails, keep the current cache
+  (revised Dec 2026: deleting it made a single failed rebuild during an iDRAC
+  hiccup leave the controller on ~20s uncached reads until restart). Without a
+  cache, retry building it every 20 checks.
 - The loop's existing retry behaviour stays the same: an invalid read changes
   nothing and is retried on the next interval.
 

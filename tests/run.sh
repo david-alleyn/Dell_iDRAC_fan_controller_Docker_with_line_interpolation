@@ -193,9 +193,11 @@ assert_eq "read parses CPU1 with cache"     "45" "$CPU1_TEMPERATURE"
 DUMP_MODE=fail
 build_sdr_cache
 assert_eq "dump fails: status 1"            "1" "$(build_sdr_cache; echo $?)"
-assert_eq "dump fails: cache args cleared"  "" "${SDR_CACHE_ARGS[*]}"
-assert_eq "dump fails: old cache removed"   "0" "$(find "$CACHE_DIR" -type f ! -name calls | wc -l)"
+assert_eq "dump fails: cache kept in use"   "-S $SDR_CACHE_FILE" "${SDR_CACHE_ARGS[*]}"
+assert_eq "dump fails: old cache kept"      "sdr data" "$(cat "$SDR_CACHE_FILE")"
+assert_eq "dump fails: no temp file left"   "1" "$(find "$CACHE_DIR" -type f ! -name calls | wc -l)"
 reset_calls
+SDR_CACHE_ARGS=()
 retrieve_temperatures false false
 assert_eq "read without -S when uncached"   "sdr type temperature" "$(first_call)"
 
@@ -220,10 +222,26 @@ assert_eq "count reset after rebuild"       "0" "$CONSECUTIVE_INVALID_READS"
 DUMP_MODE=fail
 reset_calls
 for _ in 1 2 3; do record_temperature_read_result invalid 2>/dev/null; done
-assert_eq "failed rebuild: falls back"      "" "${SDR_CACHE_ARGS[*]}"
+assert_eq "failed rebuild: attempted"       "1" "$(dump_count)"
+assert_eq "failed rebuild: keeps cache"     "-S $SDR_CACHE_FILE" "${SDR_CACHE_ARGS[*]}"
+
+section "no cache: periodic retry"
+SDR_CACHE_ARGS=(); CHECKS_WITHOUT_SDR_CACHE=0; SDR_CACHE_RETRY_EVERY_CHECKS=4
 reset_calls
-for _ in 1 2 3 4 5 6; do record_temperature_read_result invalid 2>/dev/null; done
-assert_eq "no cache: never rebuilds"        "0" "$(dump_count)"
+for _ in 1 2 3; do record_temperature_read_result valid 2>/dev/null; done
+assert_eq "no retry before N checks"        "0" "$(dump_count)"
+record_temperature_read_result invalid 2>/dev/null
+assert_eq "retry on Nth check"              "1" "$(dump_count)"
+assert_eq "failed retry: still uncached"    "" "${SDR_CACHE_ARGS[*]}"
+for _ in 1 2 3; do record_temperature_read_result invalid 2>/dev/null; done
+assert_eq "no stale-rebuild without cache"  "1" "$(dump_count)"
+DUMP_MODE=ok
+record_temperature_read_result valid 2>/dev/null
+assert_eq "retry again after N more"        "2" "$(dump_count)"
+assert_eq "successful retry: cached"        "-S $SDR_CACHE_FILE" "${SDR_CACHE_ARGS[*]}"
+reset_calls
+for _ in 1 2 3 4 5 6 7 8; do record_temperature_read_result valid; done
+assert_eq "cached: no more retries"         "0" "$(dump_count)"
 unset -f ipmitool
 rm -rf "$CACHE_DIR"
 

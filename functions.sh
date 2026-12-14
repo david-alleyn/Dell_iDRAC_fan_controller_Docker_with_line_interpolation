@@ -285,11 +285,16 @@ SDR_CACHE_ARGS=()
 # Rebuild the cache after this many invalid reads in a row while it's in use.
 SDR_CACHE_REBUILD_AFTER_INVALID_READS=3
 CONSECUTIVE_INVALID_READS=0
+# Without a cache, retry building it every this many checks.
+SDR_CACHE_RETRY_EVERY_CHECKS=20
+CHECKS_WITHOUT_SDR_CACHE=0
 
 # Dump the iDRAC sensor list to SDR_CACHE_FILE and start using it. Writes to a
 # temporary file first and moves it into place only if the dump succeeded and
 # isn't empty, so a partial dump is never used.
-# Returns non-zero, and deletes/stops using any cache, if the dump fails.
+# Returns non-zero if the dump fails. A cache already in use is kept: the dump
+# usually fails because the iDRAC is unreachable, not because the cache is bad,
+# and dropping it would make every following read ~20s slower.
 function build_sdr_cache () {
   local -r TEMPORARY_FILE="$SDR_CACHE_FILE.tmp.$$"
   if ipmitool "${IPMITOOL_ARGS[@]}" sdr dump "$TEMPORARY_FILE" > /dev/null &&
@@ -299,18 +304,34 @@ function build_sdr_cache () {
     SDR_CACHE_ARGS=(-S "$SDR_CACHE_FILE")
     return 0
   fi
-  # Also remove any older cache, so a stale file isn't left behind.
-  rm -f "$TEMPORARY_FILE" "$SDR_CACHE_FILE"
-  SDR_CACHE_ARGS=()
+  rm -f "$TEMPORARY_FILE"
   return 1
 }
 
-# Record the result of a temperature read. After
-# SDR_CACHE_REBUILD_AFTER_INVALID_READS invalid reads in a row while the cache
-# is in use, assume it may be stale (hardware/firmware change) and rebuild it,
-# falling back to uncached reads if the rebuild fails.
+# Record the result of a temperature read (call once per check).
+# - Cache in use: after SDR_CACHE_REBUILD_AFTER_INVALID_READS invalid reads in
+#   a row, assume it may be stale (hardware/firmware change) and rebuild it,
+#   keeping the current one if the rebuild fails.
+# - No cache (it couldn't be built at startup): try to build it again every
+#   SDR_CACHE_RETRY_EVERY_CHECKS checks.
 # Usage : record_temperature_read_result valid|invalid
 function record_temperature_read_result () {
+  if [ "${#SDR_CACHE_ARGS[@]}" -eq 0 ]
+  then
+    CHECKS_WITHOUT_SDR_CACHE=$((CHECKS_WITHOUT_SDR_CACHE + 1))
+    if [ "$CHECKS_WITHOUT_SDR_CACHE" -ge "$SDR_CACHE_RETRY_EVERY_CHECKS" ]
+    then
+      CHECKS_WITHOUT_SDR_CACHE=0
+      echo "Retrying to cache the iDRAC sensor list..." >&2
+      if build_sdr_cache
+      then
+        echo "Sensor list cached in $SDR_CACHE_FILE." >&2
+      else
+        echo "/!\ Could not cache the sensor list, retrying in $SDR_CACHE_RETRY_EVERY_CHECKS checks (reads stay slow until then)." >&2
+      fi
+    fi
+  fi
+
   if [ "$1" = "valid" ]
   then
     CONSECUTIVE_INVALID_READS=0
@@ -325,7 +346,7 @@ function record_temperature_read_result () {
     then
       echo "Sensor list cache rebuilt." >&2
     else
-      echo "/!\ Could not rebuild the sensor list cache, continuing without it (slower reads)." >&2
+      echo "/!\ Could not rebuild the sensor list cache, keeping the current one." >&2
     fi
   fi
 }
